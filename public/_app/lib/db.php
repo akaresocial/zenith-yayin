@@ -280,6 +280,10 @@ function db_schema_steps(): array
             $m->execute(['content_version', (string) $v]);
             $m->execute(['content_updated_at', gmdate('Y-m-d\\TH:i:s\\Z')]);
         }],
+        // 5: FCA SGW rehberi — "2018+ çoğu araç" ABD'ye özgü; Stellantis'in bölge yolları ve Türkiye notu (panelde değiştirilmişse dokunmaz)
+        [static function (PDO $pdo): void {
+            db_fca_sgw_rehberi_2026_12($pdo);
+        }],
         // Yeni adımlar buraya, sona eklenir (ör. içerik paketi: db_icerik_uygula($pdo, __DIR__ . '/../icerik/<klasör>')).
     ];
 }
@@ -339,6 +343,75 @@ function db_fiyat_artisi_2026_11(PDO $pdo): void
         $m->execute(['content_version', (string) $v]);
         $m->execute(['content_updated_at', $now]);
     }
+}
+
+/**
+ * FCA SGW rehberi (2026-12-07): "2018 ve sonrası FCA araçlarının çoğu" ifadesi ABD pazarına aittir; Stellantis'in
+ * Avrupa portalı geçidi yalnızca bağlantı özellikli bazı araçlarda sayar ve AutoAuth'u yalnızca Kuzey Amerika için
+ * listeler (Türkiye Avrupa listesinde yok). Her değişiklik yalnızca eski metin aynen duruyorsa yapılır; panelde
+ * yeniden yazılmış metne dokunulmaz. Yalnızca PDO kullanır.
+ */
+function db_fca_sgw_rehberi_2026_12(PDO $pdo): void
+{
+    $sec = $pdo->prepare('SELECT id, data FROM posts WHERE slug = ?');
+    $sec->execute(['fca-sgw-kilidi-autoauth']);
+    $row = $sec->fetch(PDO::FETCH_ASSOC);
+    if (!$row) {
+        return;
+    }
+    $data = json_decode((string) $row['data'], true) ?: [];
+    $once = $data;
+    $degistir = static function (string $metin, array $ciftler): string {
+        foreach ($ciftler as [$eski, $yeni]) {
+            $metin = str_replace($eski, $yeni, $metin);
+        }
+        return $metin;
+    };
+
+    $data['contentHtml'] = $degistir((string) ($data['contentHtml'] ?? ''), [
+        [
+            '<p>FCA, SGW’yi 2018 ve sonrası model yılı araçlarının çoğuna yerleştirdiğini belirtmiştir. Sektör kaynakları',
+            '<p>ABD pazarında FCA, SGW’yi 2018 ve sonrası model yılı araçlarının çoğuna yerleştirdiğini belirtmiştir. Stellantis’in Avrupa teknik bilgi portalı ise geçidi “bağlantı özellikli bazı FCA araçlarında” bulunan bir modül olarak tanımlar. Sektör kaynakları',
+        ],
+        [
+            'Bu yazı FCA ve AutoAuth üzerine odaklanır.</p>',
+            'Markalara göre erişim yollarının özeti <a href="/sozluk/sgw-guvenlik-gecidi">SGW (güvenlik geçidi)</a> sözlük maddesinde; bu yazı FCA ve AutoAuth üzerine odaklanır.</p>',
+        ],
+        [
+            '<p>AutoAuth’un yardım sayfaları ABD ve Kanada odaklıdır; Avrupa pazarına özgü bir akış tanımlanmaz. Türkiye’de satılan AB menşeli FCA araçlarında (örneğin Fiat Egea) AutoAuth akışı tarafımızca test edilmedi. Avrupa spesifikasyonlu araçlarda ağ geçidine erişim yöntemi farklı olabilir.</p>',
+            '<p>Stellantis, AutoAuth’u yalnızca Kuzey Amerika (ABD, Kanada, Meksika) için erişim yolu olarak listeler. AB ülkelerinde kod silme ve aktif test gibi geçici yazma işlemleri, teşhis cihazlarının içine yerleştirilen kütüphanelerle yapılır; diğer ülkelerde erişim yalnızca Stellantis’in onay listesindeki cihazlarla mümkündür. Türkiye, Stellantis’in Avrupa listesinde yer almaz.</p><p>Türkiye’de satılan FCA araçlarında (örneğin Fiat Egea) geçit bulunup bulunmadığını ve AutoAuth akışının çalışıp çalışmadığını doğrulayamadık.</p>',
+        ],
+    ]);
+    $data['excerpt'] = $degistir((string) ($data['excerpt'] ?? ''), [
+        ['2018 sonrası FCA araçlarında kod okunur ama silinmez', 'SGW’li FCA araçlarında kod okunur ama silinmez'],
+    ]);
+    $data['summary'] = $degistir((string) ($data['summary'] ?? ''), [
+        [
+            'FCA SGW (Security Gateway), 2018 ve sonrası model yılı FCA araçlarının çoğunda OBD soketi ile araç ağı arasına yerleştirilmiş bir güvenlik duvarıdır.',
+            'FCA SGW (Security Gateway), OBD soketi ile araç ağı arasına yerleştirilmiş bir güvenlik duvarıdır; ABD’de 2018 ve sonrası model yılı FCA araçlarının çoğunda, Avrupa’da bağlantı özellikli bazı FCA araçlarında bulunur.',
+        ],
+        [
+            'Kilidi açmak için ücretli bir AutoAuth hesabı',
+            'Kuzey Amerika’da kilidi açmak için ücretli bir AutoAuth hesabı',
+        ],
+    ]);
+    if ($data !== $once) {
+        $kaynak = 'https://www.technicalinformation.fiat.com/tech-info-web/web/easyAccess.do';
+        $sources = is_array($data['sources'] ?? null) ? $data['sources'] : [];
+        if (!in_array($kaynak, array_column($sources, 'url'), true)) {
+            $sources[] = ['title' => 'Stellantis – Teknik bilgi portalı, Secure Gateway erişimi (Aralık 2026)', 'url' => $kaynak];
+        }
+        $data['sources'] = $sources;
+    }
+    if ($data === $once) {
+        return;
+    }
+    $now = gmdate('Y-m-d\\TH:i:s\\Z');
+    $pdo->prepare('UPDATE posts SET data = ?, updated_at = ? WHERE id = ?')->execute([json_encode($data, JSON_UNESCAPED_UNICODE), $now, (int) $row['id']]);
+    $v = (int) ($pdo->query("SELECT value FROM meta WHERE key = 'content_version'")->fetchColumn() ?: 0) + 1;
+    $m = $pdo->prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+    $m->execute(['content_version', (string) $v]);
+    $m->execute(['content_updated_at', $now]);
 }
 
 /**
